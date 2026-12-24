@@ -138,7 +138,7 @@ const handlers = {
     openConv(state.conv);
     updateAttention();
     // Anything we never got an answer for. The server ignores the ones it already has.
-    for (const p of state.pending.values()) sendPending(p);
+    for (const p of state.pending.values()) if (!p.failed) sendPending(p);
     prepareSound();
   },
 
@@ -150,12 +150,9 @@ const handlers = {
   error({ of, cid, error }) {
     const p = state.pending.get(cid);
     if (p) {
-      state.pending.delete(cid);
+      p.failed = error;
       renderPending();
-      if (p.conv === state.conv && !input.value && !state.editing) setInput(p.text);
-      else if (p.conv !== state.conv && !state.drafts.get(p.conv)) state.drafts.set(p.conv, p.text);
-    }
-    if (p || ['edit', 'delete', 'react'].includes(of)) alert(error);
+    } else if (['edit', 'delete', 'react'].includes(of)) alert(error);
   },
 
   prefs({ prefs }) {
@@ -533,12 +530,27 @@ function renderSeen() {
   }
 }
 
-/** Messages still on their way. CSS keeps them invisible for a moment, so normal sends don't flicker. */
+/** Messages that are taking a while to send, or that the server refused. Normal sends are too quick to show. */
+const SLOW_MS = 700;
+let pendingTimer;
 function renderPending() {
-  $('pending').replaceChildren(...[...state.pending.values()].filter((p) => p.conv === state.conv).map((p) =>
-    el('div', { className: 'msg mine first' }, el('div', { className: 'body' },
-      el('div', { className: 'who' }, el('time', { textContent: 'Sending…' })),
-      el('div', { className: 'bubble', textContent: p.text || '📎 Attachment' })))));
+  clearTimeout(pendingTimer);
+  const mine = [...state.pending.values()].filter((p) => p.conv === state.conv);
+  const age = (p) => Date.now() - p.since;
+  const waiting = mine.filter((p) => !p.failed && age(p) < SLOW_MS);
+  if (waiting.length) pendingTimer = setTimeout(renderPending, SLOW_MS - Math.max(...waiting.map(age)) + 10);
+
+  $('pending').replaceChildren(...mine.filter((p) => !waiting.includes(p)).map((p) => {
+    const body = el('div', { className: 'body' },
+      el('div', { className: 'who' }, el('time', { textContent: p.failed ? 'Not sent' : 'Sending…' })),
+      el('div', { className: 'bubble', textContent: p.text || '📎 Attachment' }));
+    if (p.failed) {
+      body.append(el('p', { className: 'error', textContent: p.failed }), el('div', { className: 'reactions' },
+        el('button', { textContent: 'Retry', onclick: () => { p.failed = null; p.since = Date.now(); sendPending(p); renderPending(); } }),
+        el('button', { textContent: 'Discard', onclick: () => { state.pending.delete(p.cid); renderPending(); } })));
+    }
+    return el('div', { className: `msg mine first${p.failed ? ' failed' : ''}` }, body);
+  }));
 }
 
 function flash(ids) {
@@ -693,7 +705,7 @@ function upload(item) {
 
 /** Send a message and hold on to it until the server confirms it. */
 function post(msg) {
-  const p = { ...msg, cid: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
+  const p = { ...msg, since: Date.now(), failed: null, cid: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
   state.pending.set(p.cid, p);
   sendPending(p);
   renderPending();
@@ -701,7 +713,9 @@ function post(msg) {
 function sendPending(p) {
   const sock = ws;
   if (!send({ t: 'send', cid: p.cid, conv: p.conv, text: p.text, replyTo: p.replyTo, file: p.file })) return;
-  setTimeout(() => { if (sock === ws && state.pending.has(p.cid)) connectionLost(); }, REPLY_MS);
+  setTimeout(() => {
+    if (sock === ws && state.pending.has(p.cid) && !p.failed) connectionLost();
+  }, REPLY_MS);
 }
 
 async function submit() {
@@ -727,11 +741,12 @@ async function submit() {
 async function sendFiles(files, conv, text, replyTo) {
   for (const f of files) f.sending = true;
   renderFiles();
+  const { me } = state;
   let caption = text, reply = replyTo?.id;
   try {
     for (const item of files) {
       item.id ??= await upload(item);
-      if (!state.me) return; // profile deleted while uploading
+      if (state.me !== me) return; // profile deleted while uploading
       post({ conv, text: caption, replyTo: reply, file: item.id });
       if (caption) forgetText(conv, text);
       if (state.conv === conv && replyTo && state.replyTo === replyTo) clearContext();
@@ -1064,7 +1079,10 @@ function showWelcome() {
   state.me = null;
   state.pending.clear();
   state.files.forEach(removeFile);
+  state.beforeEdit = '';
+  clearContext();
   setInput('');
+  $('join-error').textContent = '';
   renderSoundHint();
   state.convs.clear();
   state.history.clear();

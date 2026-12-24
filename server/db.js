@@ -68,18 +68,6 @@ export function openDb(dataDir) {
     get: (sql, ...args) => stmt(sql).get(...args),
     all: (sql, ...args) => stmt(sql).all(...args),
     run: (sql, ...args) => stmt(sql).run(...args),
-    /** Run `fn` so that either all of its writes are kept or none are. */
-    transaction(fn) {
-      db.exec('BEGIN');
-      try {
-        const result = fn();
-        db.exec('COMMIT');
-        return result;
-      } catch (err) {
-        try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back, e.g. on a full disk */ }
-        throw err;
-      }
-    },
     close: () => db.close(),
   };
 }

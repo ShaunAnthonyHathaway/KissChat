@@ -203,6 +203,18 @@ test('a database from the first release is upgraded in place', async () => {
   check.close();
 });
 
+test('sending does not mark messages the sender has not seen as read', async () => {
+  const a = await join('Una'), b = await join('Vic');
+  const wa = await client(a.cookie), wb = await client(b.cookie);
+  wb.send({ t: 'send', conv: 'lobby', text: 'unseen' });
+  await wa.next('message');
+  wa.send({ t: 'send', cid: 'late', conv: 'lobby', text: 'typed earlier' });
+  await wa.next('sent');
+  const again = await client(a.cookie);
+  assert.equal(again.init.convs.find((c) => c.conv === 'lobby').unread, 1);
+  for (const w of [wa, wb, again]) w.close();
+});
+
 test('uploads: images inline, HTML forced to download, ranges, removed with the message', async () => {
   const a = await join('Uma');
   const wa = await client(a.cookie);

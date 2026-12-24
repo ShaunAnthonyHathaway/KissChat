@@ -231,13 +231,10 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       const file = typeof msg.file === 'string' && db.get('SELECT id FROM files WHERE id = ?', msg.file);
       if (!text && !file) throw new HttpError(400, 'There was nothing to send.');
       const reply = requireMessage(msg.replyTo, userId);
-      const id = db.transaction(() => {
-        const { lastInsertRowid } = db.run(
-          'INSERT INTO messages (conv, user_id, text, file_id, reply_to, created, cid) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          msg.conv, userId, text, file ? file.id : null, reply?.conv === msg.conv ? reply.id : null, Date.now(), cid);
-        markRead(userId, msg.conv, Number(lastInsertRowid));
-        return Number(lastInsertRowid);
-      });
+      const { lastInsertRowid } = db.run(
+        'INSERT INTO messages (conv, user_id, text, file_id, reply_to, created, cid) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        msg.conv, userId, text, file ? file.id : null, reply?.conv === msg.conv ? reply.id : null, Date.now(), cid);
+      const id = Number(lastInsertRowid);
       ws.send(JSON.stringify({ t: 'sent', cid }));
       broadcast(msg.conv, { t: 'message', message: hydrate(db.get('SELECT * FROM messages WHERE id = ?', id)) });
     },
