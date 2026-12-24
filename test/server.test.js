@@ -1,8 +1,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
 import { start } from '../server/app.js';
 
@@ -141,6 +143,66 @@ test('unread counts, history paging and profiles survive a restart', async () =>
   wb.close();
 });
 
+test('a resend after a lost connection is not stored twice; refusals are reported', async () => {
+  const a = await join('Rae');
+  const wa = await client(a.cookie);
+  wa.send({ t: 'send', cid: 'x1', conv: 'lobby', text: 'once' });
+  assert.equal((await wa.next('sent')).cid, 'x1');
+  await wa.next('message');
+  wa.send({ t: 'send', cid: 'x1', conv: 'lobby', text: 'once' });
+  assert.equal((await wa.next('sent')).cid, 'x1');
+  wa.send({ t: 'send', cid: 'x2', conv: 'dm:1:999999', text: 'hi' });
+  assert.equal((await wa.next('error')).cid, 'x2');
+  await wa.sync();
+  assert.ok(!wa.queue.some((m) => m.t === 'message'));
+  wa.close();
+});
+
+test('reading clears unread on other devices even if the newest message was deleted', async () => {
+  const a = await join('Sam'), b = await join('Tess');
+  const phone = await client(a.cookie), laptop = await client(a.cookie), wb = await client(b.cookie);
+  wb.send({ t: 'send', conv: 'lobby', text: 'one' });
+  wb.send({ t: 'send', conv: 'lobby', text: 'two' });
+  await phone.next('message');
+  const { message: two } = await phone.next('message');
+  wb.send({ t: 'delete', id: two.id });
+  await phone.next('delete');
+  phone.send({ t: 'read', conv: 'lobby', id: two.id });
+  assert.equal((await laptop.next('read')).unread, 0);
+  for (const w of [phone, laptop, wb]) w.close();
+});
+
+test('a rejected websocket that resets does not take the server down', async () => {
+  for (let i = 0; i < 5; i++) {
+    await new Promise((resolve) => {
+      const s = net.connect(app.port, '127.0.0.1', () => {
+        s.write('GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+          + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+        setTimeout(() => { s.resetAndDestroy(); resolve(); }, i * 3);
+      });
+      s.on('error', () => {});
+    });
+  }
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await fetch(`${base}/healthz`)).status, 200);
+});
+
+test('a database from the first release is upgraded in place', async () => {
+  const old = fs.mkdtempSync(path.join(dir, 'old-'));
+  const db = new DatabaseSync(path.join(old, 'kisschat.db'));
+  db.exec(`CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conv TEXT NOT NULL, user_id INTEGER NOT NULL,
+    text TEXT NOT NULL, file_id TEXT, reply_to INTEGER, created INTEGER NOT NULL, edited INTEGER);
+    INSERT INTO messages (conv, user_id, text, created) VALUES ('lobby', 1, 'from v1', 1), ('lobby', 1, 'also', 2);`);
+  db.close();
+  for (let i = 0; i < 2; i++) {
+    const other = await start({ dataDir: old, uploadsDir: path.join(old, 'up') });
+    await other.close();
+  }
+  const check = new DatabaseSync(path.join(old, 'kisschat.db'));
+  assert.equal(check.prepare('SELECT COUNT(*) AS n FROM messages WHERE cid IS NULL').get().n, 2);
+  check.close();
+});
+
 test('uploads: images inline, HTML forced to download, ranges, removed with the message', async () => {
   const a = await join('Uma');
   const wa = await client(a.cookie);
@@ -151,6 +213,10 @@ test('uploads: images inline, HTML forced to download, ranges, removed with the 
   res = await fetch(`${base}/files/${id}`, { headers: { range: 'bytes=2-4' } });
   assert.equal(res.status, 206);
   assert.equal(await res.text(), '234');
+
+  const long = await put('application/pdf', Buffer.from('x'), `${'long '.repeat(60)}.pdf`);
+  wa.send({ t: 'send', conv: 'lobby', file: long });
+  assert.match((await wa.next('message')).message.file.name, /^.{196}\.pdf$/);
 
   const html = await put('text/html', '<script>', 'x.html');
   res = await fetch(`${base}/files/${html}`);

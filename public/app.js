@@ -21,10 +21,11 @@ const state = {
   me: null,
   prefs: {},
   users: new Map(),     // id -> user
-  convs: new Map(),     // conv -> { unread, lastId, peerRead }
+  convs: new Map(),     // conv -> { unread, lastId, readId, peerRead }
   history: new Map(),   // conv -> { messages, more } for conversations loaded this connection
   typing: new Map(),    // conv -> Map(userId -> expiry timer)
   drafts: new Map(),    // conv -> unsent text
+  pending: new Map(),   // cid -> message the server hasn't confirmed yet
   conv: 'lobby',
   replyTo: null,
   editing: null,
@@ -38,7 +39,7 @@ const user = (id) => state.users.get(id) ?? { id, name: 'Unknown', deleted: true
 const dmWith = (id) => `dm:${Math.min(id, state.me)}:${Math.max(id, state.me)}`;
 const peerOf = (conv) => conv === 'lobby' ? null : conv.split(':').slice(1).map(Number).find((x) => x !== state.me);
 const convInfo = (conv) => {
-  if (!state.convs.has(conv)) state.convs.set(conv, { unread: 0, lastId: 0, peerRead: 0 });
+  if (!state.convs.has(conv)) state.convs.set(conv, { unread: 0, lastId: 0, readId: 0, peerRead: 0 });
   return state.convs.get(conv);
 };
 const watching = () => document.visibilityState === 'visible' && document.hasFocus();
@@ -51,6 +52,7 @@ async function api(method, path, body) {
     method,
     headers: body && !raw ? { 'Content-Type': 'application/json' } : {},
     body: raw || !body ? body : JSON.stringify(body),
+    signal: method === 'GET' ? AbortSignal.timeout(8000) : undefined,
   }).catch(() => { throw new Error('Can’t reach the server. Try again in a moment.'); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status });
@@ -67,6 +69,7 @@ function send(msg) {
 
 function connect() {
   clearTimeout(retryTimer);
+  detach();
   const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   sock.onopen = () => { retry = 0; lastHeard = Date.now(); };
   sock.onmessage = (e) => {
@@ -74,17 +77,29 @@ function connect() {
     const msg = JSON.parse(e.data);
     handlers[msg.t]?.(msg);
   };
-  sock.onclose = () => {
-    if (sock !== ws) return;
-    $('offline-bar').hidden = false;
-    // Only visible if we never got in: usually a reverse proxy without WebSocket support.
-    $('join-error').textContent = 'Can’t open a live connection to the server. Still trying…';
-    retryTimer = setTimeout(reconnect, Math.min(500 * 2 ** retry++, 10_000));
-  };
+  sock.onclose = connectionLost;
+  setTimeout(() => { if (sock === ws && sock.readyState === WebSocket.CONNECTING) connectionLost(); }, 10_000);
+}
+
+function detach() {
+  if (!ws) return;
+  ws.onclose = ws.onmessage = null;
+  ws.close();
+  ws = null;
+}
+
+function connectionLost() {
+  detach();
+  $('offline-bar').hidden = false;
+  // Only visible if we never got in: usually a reverse proxy without WebSocket support.
+  $('join-error').textContent = 'Can’t open a live connection to the server. Still trying…';
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(reconnect, Math.min(500 * 2 ** retry++, 10_000));
 }
 
 /** Check the profile still exists before reconnecting; if not, go back to the welcome screen. */
 async function reconnect() {
+  clearTimeout(retryTimer);
   try {
     await api('GET', '/api/me');
   } catch (err) {
@@ -94,15 +109,19 @@ async function reconnect() {
 }
 
 // Notice silently dead connections (sleeping laptops, Wi-Fi changes).
-setInterval(() => {
-  if (ws?.readyState !== WebSocket.OPEN) return;
-  if (Date.now() - lastHeard > 60_000) {
-    const dead = ws;
-    dead.close();
-    dead.onclose();
-  } else send({ t: 'ping' });
-}, 20_000);
-window.addEventListener('online', () => { if (ws?.readyState === WebSocket.CLOSED) reconnect(); });
+const REPLY_MS = 6000;
+function probe() {
+  const sock = ws, asked = Date.now();
+  if (send({ t: 'ping' })) setTimeout(() => { if (sock === ws && lastHeard < asked) connectionLost(); }, REPLY_MS);
+}
+setInterval(probe, 20_000);
+/** Coming back to the page or the network: don't wait for the next scheduled check. */
+function checkConnection() {
+  if (!state.me) return;
+  if (!ws) reconnect();
+  else if (Date.now() - lastHeard > 3000) probe();
+}
+window.addEventListener('online', checkConnection);
 
 const handlers = {
   init(msg) {
@@ -118,6 +137,25 @@ const handlers = {
     handlers.prefs(msg);
     openConv(state.conv);
     updateAttention();
+    // Anything we never got an answer for. The server ignores the ones it already has.
+    for (const p of state.pending.values()) sendPending(p);
+    prepareSound();
+  },
+
+  sent({ cid }) {
+    state.pending.delete(cid);
+    renderPending();
+  },
+
+  error({ of, cid, error }) {
+    const p = state.pending.get(cid);
+    if (p) {
+      state.pending.delete(cid);
+      renderPending();
+      if (p.conv === state.conv && !input.value && !state.editing) setInput(p.text);
+      else if (p.conv !== state.conv && !state.drafts.get(p.conv)) state.drafts.set(p.conv, p.text);
+    }
+    if (p || ['edit', 'delete', 'react'].includes(of)) alert(error);
   },
 
   prefs({ prefs }) {
@@ -125,6 +163,7 @@ const handlers = {
     applyTheme();
     fillSettings();
     updateAttention();
+    renderSoundHint();
   },
 
   user({ user: u }) {
@@ -191,7 +230,13 @@ const handlers = {
     if (m.conv === state.conv) redrawAt(h, i);
   },
 
-  delete({ conv, id }) {
+  delete({ conv, id, userId }) {
+    const info = convInfo(conv);
+    if (userId !== state.me && id > info.readId && info.unread) {
+      info.unread--;
+      renderNav();
+      updateAttention();
+    }
     const h = state.history.get(conv);
     const i = h?.messages.findIndex((x) => x.id === id) ?? -1;
     if (i >= 0) {
@@ -204,10 +249,12 @@ const handlers = {
 
   typing({ conv, userId, on }) { setTyping(conv, userId, on); },
 
-  read({ conv, userId, id }) {
+  read({ conv, userId, id, unread }) {
     const info = convInfo(conv);
     if (userId === state.me) {
-      if (id >= info.lastId) info.unread = 0;
+      if (id < info.readId) return; // this tab has already read further
+      info.readId = id;
+      info.unread = unread;
       renderNav();
       updateAttention();
     } else {
@@ -327,6 +374,7 @@ function openConv(conv) {
   renderHeader();
   renderNav();
   renderTyping();
+  renderPending();
 }
 
 /** Tell the server (and our other tabs) that the open conversation has been seen. */
@@ -335,6 +383,7 @@ function markRead() {
   if (!watching() || !state.history.has(state.conv) || !info.lastId) return;
   const had = info.unread;
   info.unread = 0;
+  info.readId = info.lastId;
   send({ t: 'read', conv: state.conv, id: info.lastId });
   if (had) renderNav();
   updateAttention();
@@ -468,6 +517,14 @@ function renderSeen() {
   }
 }
 
+/** Messages still on their way. CSS keeps them invisible for a moment, so normal sends don't flicker. */
+function renderPending() {
+  $('pending').replaceChildren(...[...state.pending.values()].filter((p) => p.conv === state.conv).map((p) =>
+    el('div', { className: 'msg mine first' }, el('div', { className: 'body' },
+      el('div', { className: 'who' }, el('time', { textContent: 'Sending…' })),
+      el('div', { className: 'bubble', textContent: p.text || '📎 Attachment' })))));
+}
+
 function flash(ids) {
   if (!pref('blink')) return;
   for (const id of ids) {
@@ -496,6 +553,7 @@ $('scroller').addEventListener('scroll', () => {
 // Images loading, or the composer growing, must not push the latest message out of view.
 const keepPinned = new ResizeObserver(() => { if (pinned) scrollToEnd(); });
 keepPinned.observe($('messages'));
+keepPinned.observe($('pending'));
 keepPinned.observe($('scroller'));
 $('jump').onclick = scrollToEnd;
 
@@ -609,6 +667,19 @@ function upload(item) {
   });
 }
 
+/** Send a message and hold on to it until the server confirms it. */
+function post(msg) {
+  const p = { ...msg, cid: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
+  state.pending.set(p.cid, p);
+  sendPending(p);
+  renderPending();
+}
+function sendPending(p) {
+  const sock = ws;
+  if (!send({ t: 'send', cid: p.cid, conv: p.conv, text: p.text, replyTo: p.replyTo, file: p.file })) return;
+  setTimeout(() => { if (sock === ws && state.pending.has(p.cid)) connectionLost(); }, REPLY_MS);
+}
+
 async function submit() {
   const text = input.value.trim();
   const { conv, editing, replyTo } = state;
@@ -620,7 +691,7 @@ async function submit() {
   }
   if (!text && !state.files.length) return;
   if (!state.files.length) {
-    send({ t: 'send', conv, text, replyTo: replyTo?.id });
+    post({ conv, text, replyTo: replyTo?.id });
   } else {
     state.sending = true;
     $('send').disabled = true;
@@ -630,7 +701,7 @@ async function submit() {
       while (state.files.length) {
         const item = state.files[0];
         item.id ??= await upload(item);
-        if (!send({ t: 'send', conv, text: caption, replyTo: reply, file: item.id })) throw new Error('Connection lost. Press send to try again.');
+        post({ conv, text: caption, replyTo: reply, file: item.id });
         if (caption && state.conv === conv && input.value.trim() === text) setInput('');
         else if (state.drafts.get(conv)?.trim() === text) state.drafts.delete(conv);
         caption = '';
@@ -754,14 +825,29 @@ function updateAttention() {
   paint();
 }
 
+// Browsers keep a page silent until the person clicks or types in it, and that
+// starts over after a reload. Unlock on any interaction, and say so if we need one.
 let audio;
-// Browsers only allow sound after the person has interacted with the page.
-addEventListener('pointerdown', () => { audio ??= new AudioContext(); }, { once: true });
-addEventListener('keydown', () => { audio ??= new AudioContext(); }, { once: true });
+function prepareSound() {
+  if (!audio) {
+    audio = new AudioContext();
+    audio.onstatechange = renderSoundHint;
+  }
+  if (audio.state !== 'running') audio.resume().catch(() => {});
+  setTimeout(renderSoundHint, 600);
+}
+function renderSoundHint() {
+  $('sound-hint').hidden = !state.me || !pref('sound') || !audio || audio.state === 'running';
+}
+for (const type of ['click', 'keydown', 'touchend']) {
+  addEventListener(type, () => { if (audio?.state !== 'running') prepareSound(); }, { capture: true });
+}
 
-function chime() {
+async function chime() {
   if (!audio) return;
-  audio.resume();
+  const asked = Date.now();
+  if (audio.state !== 'running') await audio.resume();
+  if (Date.now() - asked > 1000) return; // unlocked much later; the moment has passed
   [[660, 0], [990, 0.09]].forEach(([freq, delay]) => {
     const t = audio.currentTime + delay;
     const osc = audio.createOscillator(), gain = audio.createGain();
@@ -794,6 +880,7 @@ function notify(m) {
 function onReturn() {
   if ($('app').hidden) return;
   if (watching()) {
+    checkConnection();
     const { unread } = convInfo(state.conv);
     const msgs = state.history.get(state.conv)?.messages;
     if (unread && msgs) flash(msgs.filter((m) => m.userId !== state.me).slice(-unread).map((m) => m.id));
@@ -833,6 +920,7 @@ function savePref(key, value) {
   applyTheme();
   renderNav();
   updateAttention();
+  renderSoundHint();
   api('PATCH', '/api/me', { prefs: { [key]: value } }).catch((err) => alert(err.message));
 }
 
@@ -925,10 +1013,10 @@ $('scrim').onclick = () => document.body.classList.remove('menu-open');
 
 function showWelcome() {
   clearTimeout(retryTimer);
-  const old = ws;
-  ws = null;
-  old?.close();
+  detach();
   state.me = null;
+  state.pending.clear();
+  renderSoundHint();
   state.convs.clear();
   state.history.clear();
   state.drafts.clear();

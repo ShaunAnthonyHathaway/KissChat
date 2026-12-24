@@ -12,6 +12,7 @@
   <Category>Network:Messenger</Category>
   <WebUI>http://[IP]:[PORT:5477]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/ShaunAnthonyHathaway/KissChat/main/unraid/kisschat.xml</TemplateURL>
+  <ExtraParams>--restart=on-failure</ExtraParams>
   <Icon>https://raw.githubusercontent.com/ShaunAnthonyHathaway/KissChat/main/public/icon.png</Icon>
   <Config Name="Web port" Target="5477" Default="5477" Mode="tcp" Description="Port you open in the browser." Type="Port" Display="always" Required="true" Mask="false">5477</Config>
   <Config Name="Database" Target="/data" Default="/mnt/user/appdata/kisschat/data" Mode="rw" Description="Where profiles and messages are stored." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/kisschat/data</Config>

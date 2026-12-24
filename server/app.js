@@ -31,6 +31,14 @@ class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
+/** Shorten a file name without losing its extension. */
+function cleanFileName(raw) {
+  const name = (raw || 'file').toWellFormed().replace(/[\p{Cc}/\\]/gu, '_');
+  if (name.length <= 200) return name;
+  const ext = path.extname(name).slice(0, 20);
+  return name.slice(0, 200 - ext.length).toWellFormed() + ext;
+}
+
 function cleanName(raw) {
   const name = String(raw ?? '').toWellFormed()
     .replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -144,6 +152,13 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
             ON CONFLICT DO UPDATE SET last_id = MAX(last_id, excluded.last_id)`, userId, conv, id);
   }
 
+  const lastRead = (userId, conv) =>
+    db.get('SELECT last_id FROM reads WHERE user_id = ? AND conv = ?', userId, conv)?.last_id ?? 0;
+
+  const countUnread = (userId, conv) => db.get(
+    'SELECT COUNT(*) AS n FROM messages WHERE conv = ? AND id > ? AND user_id != ?',
+    conv, lastRead(userId, conv), userId).n;
+
   function conversationsOf(userId) {
     // user ids are integers from our own table, so the LIKE patterns are safe
     const convs = db.all(
@@ -151,13 +166,11 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       `dm:${userId}:%`, `dm:%:${userId}`);
     convs.push({ conv: 'lobby', lastId: maxId('lobby') });
     return convs.map(({ conv, lastId }) => {
-      const read = db.get('SELECT last_id FROM reads WHERE user_id = ? AND conv = ?', userId, conv)?.last_id ?? 0;
-      const { n } = db.get(
-        'SELECT COUNT(*) AS n FROM messages WHERE conv = ? AND id > ? AND user_id != ?', conv, read, userId);
       const peer = conv === 'lobby' ? null : conv.split(':').slice(1).map(Number).find((x) => x !== userId);
-      const peerRead = peer
-        ? db.get('SELECT last_id FROM reads WHERE user_id = ? AND conv = ?', peer, conv)?.last_id ?? 0 : 0;
-      return { conv, lastId, unread: n, peerRead };
+      return {
+        conv, lastId, unread: countUnread(userId, conv), readId: lastRead(userId, conv),
+        peerRead: peer ? lastRead(peer, conv) : 0,
+      };
     });
   }
 
@@ -209,16 +222,23 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       }));
     },
     send(ws, userId, msg) {
-      if (!membersOf(msg.conv, userId)) return;
+      const cid = typeof msg.cid === 'string' && msg.cid.length <= 64 ? msg.cid : null;
+      if (cid && db.get('SELECT 1 FROM messages WHERE user_id = ? AND cid = ?', userId, cid)) {
+        return ws.send(JSON.stringify({ t: 'sent', cid })); // a resend of something we already have
+      }
+      if (!membersOf(msg.conv, userId)) throw new HttpError(403, 'That conversation is no longer available.');
       const text = cleanText(msg.text);
       const file = typeof msg.file === 'string' && db.get('SELECT id FROM files WHERE id = ?', msg.file);
-      if (!text && !file) return;
+      if (!text && !file) throw new HttpError(400, 'There was nothing to send.');
       const reply = requireMessage(msg.replyTo, userId);
-      const { lastInsertRowid } = db.run(
-        'INSERT INTO messages (conv, user_id, text, file_id, reply_to, created) VALUES (?, ?, ?, ?, ?, ?)',
-        msg.conv, userId, text, file ? file.id : null, reply?.conv === msg.conv ? reply.id : null, Date.now());
-      const id = Number(lastInsertRowid);
-      markRead(userId, msg.conv, id);
+      const id = db.transaction(() => {
+        const { lastInsertRowid } = db.run(
+          'INSERT INTO messages (conv, user_id, text, file_id, reply_to, created, cid) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          msg.conv, userId, text, file ? file.id : null, reply?.conv === msg.conv ? reply.id : null, Date.now(), cid);
+        markRead(userId, msg.conv, Number(lastInsertRowid));
+        return Number(lastInsertRowid);
+      });
+      ws.send(JSON.stringify({ t: 'sent', cid }));
       broadcast(msg.conv, { t: 'message', message: hydrate(db.get('SELECT * FROM messages WHERE id = ?', id)) });
     },
     edit(ws, userId, msg) {
@@ -237,7 +257,7 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
         db.run('DELETE FROM files WHERE id = ?', m.file_id);
         fs.rmSync(path.join(fileDir, m.file_id), { force: true });
       }
-      broadcast(m.conv, { t: 'delete', conv: m.conv, id: m.id });
+      broadcast(m.conv, { t: 'delete', conv: m.conv, id: m.id, userId: m.user_id });
     },
     react(ws, userId, msg) {
       const m = requireMessage(msg.id, userId);
@@ -256,9 +276,9 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       const id = Math.min(msg.id, maxId(msg.conv));
       markRead(userId, msg.conv, id);
       const event = { t: 'read', conv: msg.conv, userId, id };
-      // Lobby reads only matter to the reader's other tabs; DM reads also drive "Seen".
-      if (msg.conv !== 'lobby') broadcast(msg.conv, event);
-      else for (const s of sockets.get(userId) ?? []) s.send(JSON.stringify(event));
+      const own = JSON.stringify({ ...event, unread: countUnread(userId, msg.conv) });
+      for (const s of sockets.get(userId) ?? []) s.send(own);
+      if (msg.conv !== 'lobby') broadcast(msg.conv, event, userId); // drives "Seen" in direct messages
     },
   };
 
@@ -279,11 +299,16 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
     ws.on('error', () => {});
     ws.on('message', (data) => {
       ws.alive = true;
+      let msg;
       try {
-        const msg = JSON.parse(data);
+        msg = JSON.parse(data);
         if (Object.hasOwn(commands, msg?.t) && userById(id)?.token) commands[msg.t](ws, id, msg);
       } catch (err) {
-        console.error('Bad websocket message:', err.message);
+        if (!err.status) console.error(`Command ${msg?.t ?? '(unreadable)'} failed:`, err.message);
+        ws.send(JSON.stringify({
+          t: 'error', of: msg?.t, cid: msg?.cid,
+          error: err.status ? err.message : 'The server couldn’t save that. Its storage may be full.',
+        }));
       }
     });
     ws.on('close', () => setTimeout(() => {
@@ -291,7 +316,11 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       set?.delete(ws);
       if (closed || !set || set.size) return;
       sockets.delete(id);
-      db.run('UPDATE users SET last_seen = ? WHERE id = ?', Date.now(), id);
+      try {
+        db.run('UPDATE users SET last_seen = ? WHERE id = ?', Date.now(), id);
+      } catch (err) { // e.g. disk full; not worth taking everyone else's chat down
+        console.error('Could not record last seen:', err.message);
+      }
       announceUser(id);
     }, OFFLINE_GRACE_MS).unref());
   }
@@ -347,7 +376,7 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       fs.rmSync(dest, { force: true });
       throw err;
     }
-    const name = (url.searchParams.get('name') || 'file').replace(/[\p{Cc}/\\]/gu, '_').slice(0, 200);
+    const name = cleanFileName(url.searchParams.get('name'));
     const type = /^[\w.+-]+\/[\w.+-]+/.exec(req.headers['content-type'] ?? '')?.[0].toLowerCase() ?? 'application/octet-stream';
     db.run('INSERT INTO files (id, name, type, size) VALUES (?, ?, ?, ?)', id, name, type, size);
     return { id };
@@ -464,8 +493,14 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   server.on('upgrade', (req, socket, head) => {
+    // Node stops handling this socket's errors on upgrade; without a listener a
+    // connection reset would crash the process.
+    socket.on('error', () => {});
     const user = userByToken(tokenOf(req));
-    if (req.url !== '/ws' || !user) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    if (req.url !== '/ws' || !user) {
+      socket.once('finish', () => socket.destroy());
+      return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    }
     wss.handleUpgrade(req, socket, head, (ws) => onConnect(ws, user));
   });
 
@@ -489,6 +524,11 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       for (const ws of wss.clients) ws.terminate();
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
+      try {
+        for (const id of sockets.keys()) db.run('UPDATE users SET last_seen = ? WHERE id = ?', Date.now(), id);
+      } catch (err) {
+        console.error('Could not record last seen:', err.message);
+      }
       db.close();
     },
   };

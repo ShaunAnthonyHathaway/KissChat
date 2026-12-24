@@ -50,12 +50,36 @@ export function openDb(dataDir) {
     ) WITHOUT ROWID;
   `);
 
+  // Version 1: the sender's own id for a message, so a resend after a dropped
+  // connection is recognised instead of being stored twice.
+  if (db.prepare('PRAGMA user_version').get().user_version < 1) {
+    db.exec(`
+      BEGIN;
+      ALTER TABLE messages ADD COLUMN cid TEXT;
+      CREATE UNIQUE INDEX messages_cid ON messages (user_id, cid);
+      PRAGMA user_version = 1;
+      COMMIT;
+    `);
+  }
+
   const cache = new Map();
   const stmt = (sql) => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);
   return {
     get: (sql, ...args) => stmt(sql).get(...args),
     all: (sql, ...args) => stmt(sql).all(...args),
     run: (sql, ...args) => stmt(sql).run(...args),
+    /** Run `fn` so that either all of its writes are kept or none are. */
+    transaction(fn) {
+      db.exec('BEGIN');
+      try {
+        const result = fn();
+        db.exec('COMMIT');
+        return result;
+      } catch (err) {
+        try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back, e.g. on a full disk */ }
+        throw err;
+      }
+    },
     close: () => db.close(),
   };
 }

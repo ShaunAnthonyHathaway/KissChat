@@ -48,8 +48,9 @@
       <span id="chat-avatar"></span>
       <div class="titles"><h2 id="chat-title"></h2><p id="chat-sub"></p></div>
     </header>
+    <p id="sound-hint" role="status" hidden>Click or tap anywhere to turn on message sounds</p>
     <p id="offline-bar" role="status" hidden>Connection lost. Reconnecting…</p>
-    <div id="scroller" tabindex="-1"><div id="messages" role="log" aria-live="polite"></div></div>
+    <div id="scroller" tabindex="-1"><div id="messages" role="log" aria-live="polite"></div><div id="pending"></div></div>
     <button id="jump" hidden>New messages ↓</button>
     <div id="typing" aria-live="polite"></div>
     <form id="composer">
