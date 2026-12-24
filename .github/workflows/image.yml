@@ -37,6 +37,9 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          # Attestations force the OCI index format, which makes some Unraid versions
+          # report updates as "not available".
+          provenance: false
           # Only main and version tags produce an image tag.
           push: ${{ steps.meta.outputs.tags != '' }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -46,6 +49,9 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: |
           docker logout ghcr.io
+          # The format Unraid's update check has always understood.
+          docker buildx imagetools inspect --raw "ghcr.io/${GITHUB_REPOSITORY,,}:latest" | tee /dev/stderr \
+            | grep -q 'application/vnd.docker.distribution.manifest.list.v2+json'
           mkdir -p "$RUNNER_TEMP/kc"
           docker run -d --name kc -p 5477:5477 -v "$RUNNER_TEMP/kc/data:/data" -v "$RUNNER_TEMP/kc/uploads:/uploads" \
             "ghcr.io/${GITHUB_REPOSITORY,,}@${{ steps.push.outputs.digest }}"
