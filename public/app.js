@@ -266,11 +266,13 @@ const handlers = {
 function avatar(u, { dot = false } = {}) {
   const node = el('span', { className: `avatar${dot && u.online ? ' dot' : ''}` });
   node.setAttribute('aria-hidden', 'true');
-  if (u.avatar) node.append(el('img', { src: u.avatar, alt: '' }));
-  else {
+  const initial = () => {
     node.style.background = `hsl(${(u.id * 137) % 360} 55% 42%)`;
     node.textContent = [...u.name][0].toUpperCase();
-  }
+  };
+  // After a restored backup a picture may no longer exist.
+  if (u.avatar) node.append(el('img', { src: u.avatar, alt: '', onerror: initial }));
+  else initial();
   return node;
 }
 

@@ -33,5 +33,6 @@ Open `http://<server>:5477`. Messages and profiles are stored in `/data`, avatar
 ## Good to know
 
 - Your browser remembers who you are. To use the same name on another device, open the link under **Settings → Your other devices** there. Save that link: if you clear your cookies without it, you'll need a new name.
+- Messages and profiles are backed up daily to `/data/backups` and restored automatically if the database is ever damaged. That won't help if the disk itself dies, so include both folders in your normal backups.
 - Anyone who can reach the page can join and read the lobby, so keep it on a network you trust.
 - Desktop notifications only work over HTTPS. Blinking and sound work either way.

@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { openDb } from './db.js';
+import { isDamage, openDb } from './db.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const COOKIE = 'kisschat_id';
@@ -81,10 +81,16 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
   const fileDir = path.join(uploadsDir, 'files');
   fs.mkdirSync(avatarDir, { recursive: true });
   fs.mkdirSync(fileDir, { recursive: true });
-  const db = openDb(dataDir);
-
   /** userId -> Set of open sockets (one per tab/device) */
   const sockets = new Map();
+
+  const db = openDb(dataDir, {
+    // A restored backup may not have the same people and messages: make everyone reconnect.
+    onReopened() {
+      sockets.clear();
+      for (const ws of wss.clients) ws.terminate();
+    },
+  });
 
   // ---------- users ----------
 
@@ -285,13 +291,6 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
     const wasOnline = sockets.has(id);
     if (!wasOnline) sockets.set(id, new Set());
     sockets.get(id).add(ws);
-    if (!wasOnline) announceUser(id);
-
-    ws.send(JSON.stringify({
-      t: 'init', me: id, prefs: JSON.parse(user.prefs),
-      users: db.all('SELECT * FROM users').map(publicUser), convs: conversationsOf(id),
-    }));
-
     ws.on('pong', () => { ws.alive = true; });
     ws.on('error', () => {});
     ws.on('message', (data) => {
@@ -301,6 +300,7 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
         msg = JSON.parse(data);
         if (Object.hasOwn(commands, msg?.t) && userById(id)?.token) commands[msg.t](ws, id, msg);
       } catch (err) {
+        if (isDamage(err)) return; // the database is about to be restored; the browser reconnects and resends
         if (!err.status) console.error(`Command ${msg?.t ?? '(unreadable)'} failed:`, err.message);
         ws.send(JSON.stringify({
           t: 'error', of: msg?.t, cid: msg?.cid,
@@ -318,8 +318,19 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       } catch (err) { // e.g. disk full; not worth taking everyone else's chat down
         console.error('Could not record last seen:', err.message);
       }
-      announceUser(id);
+      try {
+        announceUser(id);
+      } catch (err) {
+        console.error('Could not announce a departure:', err.message);
+      }
     }, OFFLINE_GRACE_MS).unref());
+
+    if (!wasOnline) announceUser(id);
+
+    ws.send(JSON.stringify({
+      t: 'init', me: id, prefs: JSON.parse(user.prefs),
+      users: db.all('SELECT * FROM users').map(publicUser), convs: conversationsOf(id),
+    }));
   }
 
   // ---------- http ----------
@@ -498,7 +509,14 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       socket.once('finish', () => socket.destroy());
       return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     }
-    wss.handleUpgrade(req, socket, head, (ws) => onConnect(ws, user));
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      try {
+        onConnect(ws, user);
+      } catch (err) {
+        console.error('Could not set up a connection:', err.message);
+        ws.terminate(); // the browser retries
+      }
+    });
   });
 
   const heartbeat = setInterval(() => {
@@ -511,6 +529,9 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
 
   await new Promise((resolve, reject) => server.once('error', reject).listen(port, resolve));
 
+  db.backUp();
+  const backups = setInterval(db.backUp, 3600_000); // does nothing once today's exists
+
   let closed = false;
   return {
     port: server.address().port,
@@ -518,6 +539,7 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       if (closed) return;
       closed = true;
       clearInterval(heartbeat);
+      clearInterval(backups);
       for (const ws of wss.clients) ws.terminate();
       server.closeAllConnections();
       await new Promise((r) => server.close(r));

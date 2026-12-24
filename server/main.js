@@ -22,6 +22,7 @@ function takeOwnership(uid, gid) {
   };
   fix(dataDir);
   for (const f of fs.readdirSync(dataDir)) if (f.startsWith('kisschat.db')) fix(path.join(dataDir, f));
+  if (fs.existsSync(path.join(dataDir, 'backups'))) fixTree(path.join(dataDir, 'backups'));
   fix(uploadsDir);
   for (const f of ['avatars', 'files']) if (fs.existsSync(path.join(uploadsDir, f))) fixTree(path.join(uploadsDir, f));
 }
