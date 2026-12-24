@@ -85,8 +85,8 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
   const sockets = new Map();
 
   const db = openDb(dataDir, {
-    // A restored backup may not have the same people and messages: make everyone reconnect.
-    onReopened() {
+    // Nobody has a profile in the new database: disconnect everyone so they can pick a name.
+    onReplaced() {
       sockets.clear();
       for (const ws of wss.clients) ws.terminate();
     },
@@ -235,6 +235,7 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
       if (!membersOf(msg.conv, userId)) throw new HttpError(403, 'That conversation is no longer available.');
       const text = cleanText(msg.text);
       const file = typeof msg.file === 'string' && db.get('SELECT id FROM files WHERE id = ?', msg.file);
+      if (msg.file && !file) throw new HttpError(410, 'The attachment is no longer available. Please attach it again.');
       if (!text && !file) throw new HttpError(400, 'There was nothing to send.');
       const reply = requireMessage(msg.replyTo, userId);
       const { lastInsertRowid } = db.run(
@@ -300,7 +301,7 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
         msg = JSON.parse(data);
         if (Object.hasOwn(commands, msg?.t) && userById(id)?.token) commands[msg.t](ws, id, msg);
       } catch (err) {
-        if (isDamage(err)) return; // the database is about to be restored; the browser reconnects and resends
+        if (isDamage(err)) return; // everyone is about to be disconnected
         if (!err.status) console.error(`Command ${msg?.t ?? '(unreadable)'} failed:`, err.message);
         ws.send(JSON.stringify({
           t: 'error', of: msg?.t, cid: msg?.cid,
@@ -504,7 +505,13 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
     // Node stops handling this socket's errors on upgrade; without a listener a
     // connection reset would crash the process.
     socket.on('error', () => {});
-    const user = userByToken(tokenOf(req));
+    let user;
+    try {
+      user = userByToken(tokenOf(req));
+    } catch (err) {
+      console.error('Could not look up a profile:', err.message);
+      return socket.destroy(); // the browser retries
+    }
     if (req.url !== '/ws' || !user) {
       socket.once('finish', () => socket.destroy());
       return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
@@ -514,7 +521,7 @@ export async function start({ dataDir, uploadsDir, port = 0 }) {
         onConnect(ws, user);
       } catch (err) {
         console.error('Could not set up a connection:', err.message);
-        ws.terminate(); // the browser retries
+        ws.terminate();
       }
     });
   });

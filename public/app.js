@@ -270,7 +270,7 @@ function avatar(u, { dot = false } = {}) {
     node.style.background = `hsl(${(u.id * 137) % 360} 55% 42%)`;
     node.textContent = [...u.name][0].toUpperCase();
   };
-  // After a restored backup a picture may no longer exist.
+  // The picture may no longer exist.
   if (u.avatar) node.append(el('img', { src: u.avatar, alt: '', onerror: initial }));
   else initial();
   return node;
