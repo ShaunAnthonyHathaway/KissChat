@@ -29,8 +29,8 @@ const state = {
   conv: 'lobby',
   replyTo: null,
   editing: null,
-  files: [],
-  sending: false,
+  beforeEdit: '',       // what was in the composer when editing started
+  files: [],            // attached but not sent yet: { conv, file, preview, sending }
 };
 const DEFAULT_PREFS = { theme: 'system', sound: true, blink: true, desktop: false };
 const pref = (k) => state.prefs[k] ?? DEFAULT_PREFS[k];
@@ -359,6 +359,7 @@ function openConv(conv) {
     clearContext();
     state.conv = conv;
     setInput(state.drafts.get(conv) ?? '');
+    renderFiles();
   }
   const info = convInfo(conv);
   $('jump').hidden = true;
@@ -406,7 +407,11 @@ function linkify(text) {
   const out = [];
   let last = 0;
   for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"]+/gi)) {
-    const url = match[0].replace(/[.,;:!?'")\]]+$/, '');
+    // Drop punctuation that belongs to the sentence, but keep brackets the link itself opened.
+    let url = match[0];
+    const count = (c) => url.split(c).length;
+    while (/[.,;:!?'"]$/.test(url) || (url.endsWith(')') && count(')') > count('('))
+      || (url.endsWith(']') && count(']') > count('['))) url = url.slice(0, -1);
     out.push(text.slice(last, match.index), el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', textContent: url }));
     last = match.index + url.length;
   }
@@ -486,6 +491,16 @@ function messageNodes(m, prev) {
   return newDay ? [el('div', { className: 'day', textContent: dayLabel(m.created) }), row] : [row];
 }
 
+/** Reuse players and pictures already on screen, so re-rendering a message doesn't stop playback. */
+function keepMedia(rows) {
+  for (const row of rows) {
+    const fresh = row.querySelector('.media');
+    const current = fresh && $(row.id)?.querySelector('.media');
+    if (current) fresh.replaceWith(current);
+  }
+  return rows;
+}
+
 function renderMessages(keepScroll = false) {
   const h = state.history.get(state.conv);
   if (!h) return;
@@ -493,7 +508,7 @@ function renderMessages(keepScroll = false) {
   const stick = !keepScroll || atBottom();
   const fromEnd = s.scrollHeight - s.scrollTop;
   $('messages').replaceChildren(...(h.messages.length
-    ? h.messages.flatMap((m, i) => messageNodes(m, h.messages[i - 1]))
+    ? keepMedia(h.messages.flatMap((m, i) => messageNodes(m, h.messages[i - 1])))
     : [el('p', { className: 'empty', textContent: 'No messages yet. Say something!' })]));
   renderSeen();
   if (stick) scrollToEnd();
@@ -505,6 +520,7 @@ function redrawAt(h, i) {
   if (!old) return;
   const row = messageNodes(h.messages[i], h.messages[i - 1]).at(-1);
   if (old.classList.contains('active')) row.classList.add('active');
+  keepMedia([row]);
   old.replaceWith(row);
   renderSeen();
 }
@@ -536,16 +552,21 @@ function flash(ids) {
   }
 }
 
-let pinned = true;
+let pinned = true, lastTop = 0;
 const atBottom = () => pinned;
 function scrollToEnd() {
   pinned = true;
   $('scroller').scrollTop = $('scroller').scrollHeight;
+  lastTop = $('scroller').scrollTop;
   $('jump').hidden = true;
 }
 $('scroller').addEventListener('scroll', () => {
   const s = $('scroller');
-  pinned = s.scrollHeight - s.scrollTop - s.clientHeight < 60;
+  // Only scrolling up lets go of the bottom. A picture that finishes loading also
+  // leaves a gap below, but that's not the person moving away.
+  const end = s.scrollHeight - s.scrollTop - s.clientHeight < 60;
+  if (end || s.scrollTop < lastTop) pinned = end;
+  lastTop = s.scrollTop;
   if (pinned) $('jump').hidden = true;
   const h = state.history.get(state.conv);
   if (s.scrollTop < 200 && h?.more && !h.loading) h.loading = send({ t: 'history', conv: state.conv, before: h.messages[0].id });
@@ -617,7 +638,7 @@ function fitInput() {
 }
 
 function clearContext() {
-  if (state.editing) setInput('');
+  if (state.editing) setInput(state.beforeEdit);
   state.editing = state.replyTo = null;
   renderContext();
 }
@@ -628,6 +649,7 @@ function renderContext() {
     : replyTo ? `Replying to ${user(replyTo.userId).name}: ${replyTo.text || replyTo.file?.name}` : '';
 }
 function startEdit(m) {
+  if (!state.editing) state.beforeEdit = input.value;
   state.replyTo = null;
   state.editing = m;
   setInput(m.text);
@@ -658,9 +680,11 @@ function upload(item) {
     xhr.setRequestHeader('Content-Type', item.file.type || 'application/octet-stream');
     xhr.upload.onprogress = (e) => { item.label.textContent = `${Math.round((e.loaded / e.total) * 100)}%`; };
     xhr.onload = () => {
-      const res = JSON.parse(xhr.responseText || '{}');
-      if (xhr.status === 200) resolve(res.id);
-      else reject(new Error(res.error || 'Upload failed.'));
+      let res = {};
+      try { res = JSON.parse(xhr.responseText); } catch { /* an error page from a reverse proxy */ }
+      if (xhr.status === 200 && res.id) resolve(res.id);
+      else reject(new Error(res.error || (xhr.status === 413
+        ? 'The server in front of KissChat doesn’t accept files this large.' : 'Upload failed.')));
     };
     xhr.onerror = () => reject(new Error('Upload failed. Check your connection and try again.'));
     xhr.send(item.file);
@@ -683,51 +707,61 @@ function sendPending(p) {
 async function submit() {
   const text = input.value.trim();
   const { conv, editing, replyTo } = state;
-  if (state.sending || ws?.readyState !== WebSocket.OPEN) return;
+  if (ws?.readyState !== WebSocket.OPEN) return;
   if (editing) {
     if (!text && !editing.file) return;
     send({ t: 'edit', id: editing.id, text });
     return clearContext();
   }
-  if (!text && !state.files.length) return;
-  if (!state.files.length) {
-    post({ conv, text, replyTo: replyTo?.id });
-  } else {
-    state.sending = true;
-    $('send').disabled = true;
-    try {
-      // One message per file; the text and reply go with the first.
-      let caption = text, reply = replyTo?.id;
-      while (state.files.length) {
-        const item = state.files[0];
-        item.id ??= await upload(item);
-        post({ conv, text: caption, replyTo: reply, file: item.id });
-        if (caption && state.conv === conv && input.value.trim() === text) setInput('');
-        else if (state.drafts.get(conv)?.trim() === text) state.drafts.delete(conv);
-        caption = '';
-        reply = undefined;
-        removeFile(item);
-      }
-    } catch (err) {
-      renderFiles();
-      alert(err.message);
-      return;
-    } finally {
-      state.sending = false;
-      $('send').disabled = false;
-    }
-    if (state.conv === conv) clearContext();
-    return stopTyping();
-  }
+  const files = filesOf(conv);
+  if (files.some((f) => f.sending)) return;
+  if (files.length) return sendFiles(files, conv, text, replyTo);
+  if (!text) return;
+  post({ conv, text, replyTo: replyTo?.id });
   typingSent = 0; // the message itself clears "is typing" for everyone
   setInput('');
   clearContext();
 }
 
+/** One message per file; the text and reply go with the first. The person may switch conversation meanwhile. */
+async function sendFiles(files, conv, text, replyTo) {
+  for (const f of files) f.sending = true;
+  renderFiles();
+  let caption = text, reply = replyTo?.id;
+  try {
+    for (const item of files) {
+      item.id ??= await upload(item);
+      if (!state.me) return; // profile deleted while uploading
+      post({ conv, text: caption, replyTo: reply, file: item.id });
+      if (caption) forgetText(conv, text);
+      if (state.conv === conv && replyTo && state.replyTo === replyTo) clearContext();
+      caption = '';
+      reply = undefined;
+      removeFile(item);
+    }
+    if (state.conv === conv) stopTyping();
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    for (const f of files) f.sending = false;
+    renderFiles();
+  }
+}
+
+/** Clear sent text from wherever it is now, unless it has been changed since. */
+function forgetText(conv, text) {
+  if (state.conv !== conv) {
+    if (state.drafts.get(conv)?.trim() === text) state.drafts.delete(conv);
+  } else if (state.editing) {
+    if (state.beforeEdit.trim() === text) state.beforeEdit = '';
+  } else if (input.value.trim() === text) setInput('');
+}
+
+const filesOf = (conv) => state.files.filter((f) => f.conv === conv);
 function addFiles(files) {
   for (const file of files) {
     if (file.size > 100 * 1024 * 1024) { alert(`“${file.name}” is over the 100 MB limit.`); continue; }
-    state.files.push({ file, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null });
+    state.files.push({ conv: state.conv, file, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null });
   }
   renderFiles();
   input.focus();
@@ -738,10 +772,12 @@ function removeFile(item) {
   renderFiles();
 }
 function renderFiles() {
-  $('attachments').hidden = !state.files.length;
-  $('attachments').replaceChildren(...state.files.map((item) => {
+  const files = filesOf(state.conv);
+  $('send').disabled = files.some((f) => f.sending);
+  $('attachments').hidden = !files.length;
+  $('attachments').replaceChildren(...files.map((item) => {
     item.label = el('span', { textContent: item.file.name });
-    const x = el('button', { type: 'button', className: 'icon-btn', textContent: '✕', onclick: () => { if (!state.sending) removeFile(item); } });
+    const x = el('button', { type: 'button', className: 'icon-btn', textContent: '✕', onclick: () => { if (!item.sending) removeFile(item); } });
     x.setAttribute('aria-label', `Remove ${item.file.name}`);
     return el('div', { className: 'chip' }, item.preview ? el('img', { src: item.preview, alt: '' }) : '📄', item.label, x);
   }));
@@ -749,7 +785,11 @@ function renderFiles() {
 $('attach').onclick = () => $('file-input').click();
 $('file-input').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
 input.addEventListener('paste', (e) => {
-  if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); }
+  const { files, types } = e.clipboardData;
+  // Spreadsheets put a picture of the cells next to their text; the text is what's wanted.
+  if (!files.length || (types.includes('text/plain') && types.includes('text/html'))) return;
+  e.preventDefault();
+  addFiles(files);
 });
 let dragDepth = 0;
 const dragsFiles = (e) => e.dataTransfer?.types.includes('Files') && !$('app').hidden;
@@ -933,7 +973,14 @@ $('open-settings').onclick = async () => {
   $('link-field').value = await api('GET', '/api/link').then((r) => location.origin + r.path, () => '');
 };
 $('close-settings').onclick = () => $('settings').close();
-$('settings').addEventListener('click', (e) => { if (e.target === $('settings')) $('settings').close(); });
+// Clicking outside closes it, but not clicking its own padding or finishing a text selection outside.
+const onBackdrop = (e) => {
+  const r = $('settings').getBoundingClientRect();
+  return e.target === $('settings') && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+};
+let pressedBackdrop = false;
+$('settings').addEventListener('pointerdown', (e) => { pressedBackdrop = onBackdrop(e); });
+$('settings').addEventListener('click', (e) => { if (pressedBackdrop && onBackdrop(e)) $('settings').close(); });
 
 $('name-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -1016,6 +1063,8 @@ function showWelcome() {
   detach();
   state.me = null;
   state.pending.clear();
+  state.files.forEach(removeFile);
+  setInput('');
   renderSoundHint();
   state.convs.clear();
   state.history.clear();

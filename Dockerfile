@@ -1,5 +1,7 @@
 # Dependencies are plain JavaScript, so they are installed once on the build
 # machine's own architecture and copied into every platform's image.
+# The default is for Docker versions without BuildKit, which don't set it.
+ARG BUILDPLATFORM=${BUILDPLATFORM:-linux/amd64}
 FROM --platform=$BUILDPLATFORM node:24-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
