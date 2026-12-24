@@ -1,7 +1,14 @@
-FROM node:24-alpine
+# Dependencies are plain JavaScript, so they are installed once on the build
+# machine's own architecture and copied into every platform's image.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev
+
+FROM node:24-alpine
+WORKDIR /app
+COPY package.json ./
+COPY --from=deps /app/node_modules ./node_modules
 COPY server ./server
 COPY public ./public
 
