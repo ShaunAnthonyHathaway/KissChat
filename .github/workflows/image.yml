@@ -37,11 +37,11 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          # Attestations force the OCI index format, which makes some Unraid versions
-          # report updates as "not available".
+          # Docker's own image format instead of OCI, which makes some Unraid versions
+          # report updates as "not available". Attestations would force OCI.
           provenance: false
-          # Only main and version tags produce an image tag.
-          push: ${{ steps.meta.outputs.tags != '' }}
+          # Only main and version tags produce an image tag, so only they are pushed.
+          outputs: ${{ steps.meta.outputs.tags != '' && 'type=registry,oci-mediatypes=false' || 'type=cacheonly' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
       # What a new user does: pull without logging in, start on empty folders.
