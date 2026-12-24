@@ -2,7 +2,7 @@
   "name": "kisschat",
   "version": "1.0.0",
   "private": true,
-  "description": "Zero-config web chat. Pick a name and start talking.",
+  "description": "Simple chat for your home network.",
   "type": "module",
   "engines": {
     "node": ">=22.13"

@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/ShaunAnthonyHathaway/KissChat/issues</Support>
   <Project>https://github.com/ShaunAnthonyHathaway/KissChat</Project>
-  <Overview>Zero-config web chat for your network. Open the page, pick a display name and start talking: no accounts, no passwords. Includes a shared lobby, direct messages, typing indicators, blinking alerts, avatars, reactions, replies, file sharing and light/dark mode.</Overview>
+  <Overview>Simple chat for your home network. Open the page, pick a name and start talking. Includes a shared lobby, private messages, file sharing, and light and dark mode.</Overview>
   <Category>Network:Messenger</Category>
   <WebUI>http://[IP]:[PORT:5477]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/ShaunAnthonyHathaway/KissChat/main/unraid/kisschat.xml</TemplateURL>
