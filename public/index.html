@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>KissChat</title>
+  <link rel="icon" id="favicon" type="image/png" href="/favicon.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/style.css">
+  <script>
+    // Applied before first paint so a dark-mode user never sees a white flash.
+    try { document.documentElement.dataset.theme = localStorage.getItem('theme') || 'system'; } catch {}
+  </script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+
+<main id="welcome" hidden>
+  <form id="join-form" autocomplete="off">
+    <img src="/icon.svg" alt="" width="148" height="148">
+    <h1>KissChat</h1>
+    <label for="join-name">What should people call you?</label>
+    <input id="join-name" maxlength="32" placeholder="Display name" enterkeyhint="go" required aria-describedby="join-error">
+    <p id="join-error" class="error" role="alert"></p>
+    <button class="primary">Start chatting</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <div id="scrim"></div>
+  <aside id="sidebar">
+    <div class="brand"><img src="/icon.svg" alt="" width="36" height="36"><span>KissChat</span></div>
+    <nav id="nav" aria-label="Conversations and people"></nav>
+    <button id="open-settings" title="Settings">
+      <span id="my-avatar"></span>
+      <span id="my-name"></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg>
+    </button>
+  </aside>
+
+  <section id="chat">
+    <header>
+      <button id="open-menu" class="icon-btn" aria-label="Show conversations">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        <span id="menu-badge" class="badge" hidden></span>
+      </button>
+      <span id="chat-avatar"></span>
+      <div class="titles"><h2 id="chat-title"></h2><p id="chat-sub"></p></div>
+    </header>
+    <p id="offline-bar" role="status" hidden>Connection lost. Reconnecting…</p>
+    <div id="scroller" tabindex="-1"><div id="messages" role="log" aria-live="polite"></div></div>
+    <button id="jump" hidden>New messages ↓</button>
+    <div id="typing" aria-live="polite"></div>
+    <form id="composer">
+      <div id="context" hidden><span id="context-text"></span><button type="button" id="context-cancel" class="icon-btn" aria-label="Cancel">✕</button></div>
+      <div id="attachments" hidden></div>
+      <div class="bar">
+        <button type="button" id="attach" class="icon-btn" aria-label="Attach files" title="Attach files">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <textarea id="input" rows="1" maxlength="4000" aria-label="Message"></textarea>
+        <button type="button" id="emoji" class="icon-btn" aria-label="Insert emoji" title="Insert emoji">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.8 2.4 5.2 2.4 7 0M9 9.5v.5m6-.5v.5"/></svg>
+        </button>
+        <button id="send" class="icon-btn" aria-label="Send" title="Send">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+        </button>
+      </div>
+      <input type="file" id="file-input" multiple hidden>
+    </form>
+    <div id="drop-hint" hidden>Drop to attach</div>
+  </section>
+</div>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="dialog-head"><h2 id="settings-title">Settings</h2><button id="close-settings" class="icon-btn" aria-label="Close settings">✕</button></div>
+
+  <section class="profile">
+    <button id="pick-avatar" aria-label="Choose avatar picture"><span id="settings-avatar"></span></button>
+    <div>
+      <button id="pick-avatar-2">Upload avatar</button>
+      <button id="remove-avatar" class="quiet">Remove</button>
+      <p id="avatar-error" class="error" role="alert"></p>
+    </div>
+    <input type="file" id="avatar-input" accept="image/*" hidden>
+  </section>
+
+  <form id="name-form" autocomplete="off">
+    <label for="name-input">Display name</label>
+    <div class="row"><input id="name-input" maxlength="32" required aria-describedby="name-status"><button>Save</button></div>
+    <p id="name-status" role="status"></p>
+  </form>
+
+  <fieldset id="theme-choice">
+    <legend>Appearance</legend>
+    <label><input type="radio" name="theme" value="system"><span>System</span></label>
+    <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+    <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+  </fieldset>
+
+  <fieldset>
+    <legend>When a message arrives</legend>
+    <label class="toggle"><span>Blink the tab and conversation</span><input type="checkbox" data-pref="blink"></label>
+    <label class="toggle"><span>Play a sound</span><input type="checkbox" data-pref="sound"></label>
+    <label class="toggle"><span>Show a desktop notification<small id="desktop-note" hidden></small></span><input type="checkbox" data-pref="desktop"></label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Your other devices</legend>
+    <p class="hint">Open this link on another phone or browser to use the same name there. Anyone with the link can chat as you.</p>
+    <div class="row"><input id="link-field" readonly aria-label="Device link"><button id="copy-link">Copy</button></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Leave KissChat</legend>
+    <p class="hint">Frees your display name and forgets this browser. Messages you sent stay.</p>
+    <button id="delete-profile" class="danger">Delete my profile</button>
+  </fieldset>
+</dialog>
+
+<dialog id="lightbox" aria-label="Image"><img alt=""></dialog>
+<div id="picker" hidden></div>
+</body>
+</html>

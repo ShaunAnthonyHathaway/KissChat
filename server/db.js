@@ -1,0 +1,61 @@
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export function openDb(dataDir) {
+  const db = new DatabaseSync(path.join(dataDir, 'kisschat.db'));
+  // Exclusive locking keeps the WAL index in memory instead of an mmap'd file,
+  // which matters because Unraid's /mnt/user is a FUSE filesystem.
+  db.exec(`
+    PRAGMA locking_mode = EXCLUSIVE;
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id        INTEGER PRIMARY KEY AUTOINCREMENT,
+      token     TEXT UNIQUE,           -- cookie value; NULL once the profile is deleted
+      name      TEXT NOT NULL,
+      name_key  TEXT UNIQUE,           -- normalised name; NULL once deleted, freeing the name
+      avatar    TEXT,
+      prefs     TEXT NOT NULL DEFAULT '{}',
+      last_seen INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS files (
+      id   TEXT PRIMARY KEY,           -- also the name on disk
+      name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      size INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+      id       INTEGER PRIMARY KEY AUTOINCREMENT,
+      conv     TEXT NOT NULL,          -- 'lobby' or 'dm:<low id>:<high id>'
+      user_id  INTEGER NOT NULL,
+      text     TEXT NOT NULL,
+      file_id  TEXT,
+      reply_to INTEGER,
+      created  INTEGER NOT NULL,
+      edited   INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS messages_conv ON messages (conv, id);
+    CREATE TABLE IF NOT EXISTS reactions (
+      message_id INTEGER NOT NULL,
+      user_id    INTEGER NOT NULL,
+      emoji      TEXT NOT NULL,
+      PRIMARY KEY (message_id, user_id, emoji)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS reads (
+      user_id INTEGER NOT NULL,
+      conv    TEXT NOT NULL,
+      last_id INTEGER NOT NULL,
+      PRIMARY KEY (user_id, conv)
+    ) WITHOUT ROWID;
+  `);
+
+  const cache = new Map();
+  const stmt = (sql) => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);
+  return {
+    get: (sql, ...args) => stmt(sql).get(...args),
+    all: (sql, ...args) => stmt(sql).all(...args),
+    run: (sql, ...args) => stmt(sql).run(...args),
+    close: () => db.close(),
+  };
+}

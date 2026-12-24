@@ -1,0 +1,11 @@
+services:
+  kisschat:
+    image: ghcr.io/shaunanthonyhathaway/kisschat:latest
+    build: .
+    container_name: kisschat
+    restart: unless-stopped
+    ports:
+      - "5477:5477"
+    volumes:
+      - ./data:/data
+      - ./uploads:/uploads

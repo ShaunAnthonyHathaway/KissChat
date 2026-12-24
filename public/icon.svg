@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff7a59"/><stop offset=".5" stop-color="#f0256b"/><stop offset="1" stop-color="#8a1a8c"/>
+    </linearGradient>
+    <linearGradient id="lip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff2e63"/><stop offset="1" stop-color="#c30d53"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <path d="M256 84c109 0 190 66 190 156s-81 156-190 156c-22 0-43-3-63-8-22 21-55 39-97 44-7 1-11-7-6-12 19-20 29-43 31-65-34-28-55-68-55-115C66 150 147 84 256 84Z" fill="#fff"/>
+  <!-- upper lip -->
+  <path d="M112 238c36-12 72-66 106-70 16-2 28 8 38 18 10-10 22-20 38-18 34 4 70 58 106 70-34 2-60-6-92-6-20 0-34 8-52 8s-32-8-52-8c-32 0-58 8-92 6Z" fill="url(#lip)"/>
+  <!-- lower lip -->
+  <path d="M130 250c28 0 50-5 74-5 20 0 32 9 52 9s32-9 52-9c24 0 46 5 74 5-26 38-68 72-126 72s-100-34-126-72Z" fill="url(#lip)"/>
+  <path d="M206 281c14 8 32 11 50 11" fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round" opacity=".6"/>
+  <path d="M194 199c6-6 13-10 20-12" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" opacity=".6"/>
+</svg>
