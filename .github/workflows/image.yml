@@ -33,9 +33,22 @@ jobs:
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
       - uses: docker/build-push-action@v6
+        id: push
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # What a new user does: pull without logging in, start on empty folders.
+      - name: Smoke test the published image
+        if: github.ref == 'refs/heads/main'
+        run: |
+          docker logout ghcr.io
+          mkdir -p "$RUNNER_TEMP/kc"
+          docker run -d --name kc -p 5477:5477 -v "$RUNNER_TEMP/kc/data:/data" -v "$RUNNER_TEMP/kc/uploads:/uploads" \
+            "ghcr.io/${GITHUB_REPOSITORY,,}@${{ steps.push.outputs.digest }}"
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://localhost:5477/healthz
+          curl -fsS http://localhost:5477/ | grep '<title>KissChat</title>'
+          docker logs kc
+          ls -ln "$RUNNER_TEMP/kc"
